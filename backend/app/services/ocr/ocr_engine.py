@@ -180,24 +180,45 @@ class OCREngine:
         if self._ocr_instance is None:
             with self._lock:
                 if self._ocr_instance is None:
+                    init_start = time.perf_counter()
                     try:
                         from paddleocr import PaddleOCR
 
                         # enable_mkldnn=False avoids PaddlePaddle 3.3.0 PIR/oneDNN CPU crash on Windows;
-                        # use_doc_unwarping=False, text_det_limit_side_len=640, and cpu_threads=4 keep CPU load balanced.
-                        self._ocr_instance = PaddleOCR(
-                            use_doc_orientation_classify=False,
-                            use_doc_unwarping=False,
-                            use_textline_orientation=True,
-                            text_det_limit_side_len=640,
-                            cpu_threads=4,
-                            lang=self.lang,
-                            enable_mkldnn=False,
+                        # PP-OCRv5_mobile_det + en_PP-OCRv5_mobile_rec gives ~16x faster CPU inference
+                        # than PP-OCRv5_server_det without starving FastAPI/uvicorn threads.
+                        ocr_kwargs: dict[str, Any] = {
+                            "text_detection_model_name": "PP-OCRv5_mobile_det",
+                            "use_doc_orientation_classify": False,
+                            "use_doc_unwarping": False,
+                            "use_textline_orientation": False,
+                            "text_det_limit_side_len": 640,
+                            "cpu_threads": 2,
+                            "lang": self.lang,
+                            "enable_mkldnn": False,
+                        }
+                        if self.lang == "en":
+                            ocr_kwargs["text_recognition_model_name"] = "en_PP-OCRv5_mobile_rec"
+
+                        self._ocr_instance = PaddleOCR(**ocr_kwargs)
+                        init_ms = (time.perf_counter() - init_start) * 1000.0
+                        logger.info(
+                            "Initialized pretrained PaddleOCR engine (lang=%s) in %.1f ms.",
+                            self.lang,
+                            init_ms,
                         )
-                        logger.info("Initialized pretrained PaddleOCR engine (lang=%s).", self.lang)
                     except Exception as exc:
                         raise OCREngineError(f"Failed to initialize PaddleOCR: {exc}") from exc
         return self._ocr_instance
+
+    def warm_up(self) -> bool:
+        """Pre-initialize PaddleOCR models in the background to avoid cold-start upload latency."""
+        try:
+            self._get_ocr()
+            return True
+        except Exception as exc:
+            logger.warning("PaddleOCR warm-up skipped/failed: %s", exc)
+            return False
 
     def _parse_paddle_output(self, raw_result: Any) -> list[OCRBlock]:
         """Parse PaddleOCR v3 predict() dictionary items (or legacy nested list format)."""

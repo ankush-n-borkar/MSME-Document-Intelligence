@@ -3,6 +3,28 @@ from app.repositories.postgresql.connection import get_db_cursor
 
 
 class DocumentRepository:
+    _archive_cols_cached: bool | None = None
+
+    @classmethod
+    def has_archive_columns(cls) -> bool:
+        """Check whether is_archived/archived_at columns exist on the document table."""
+        if cls._archive_cols_cached is None:
+            try:
+                with get_db_cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT COUNT(*)::int AS cnt
+                        FROM information_schema.columns
+                        WHERE table_name = 'document'
+                          AND column_name IN ('is_archived', 'archived_at');
+                        """
+                    )
+                    row = cur.fetchone()
+                    cls._archive_cols_cached = bool(row and row.get("cnt", 0) == 2)
+            except Exception:
+                cls._archive_cols_cached = False
+        return cls._archive_cols_cached
+
     @staticmethod
     def _filters(
         status: str | None = None,
@@ -10,6 +32,7 @@ class DocumentRepository:
         type_name: str | None = None,
         business_id: int | None = None,
         search: str | None = None,
+        is_archived: bool | None = None,
     ) -> tuple[str, list[Any]]:
         conditions: list[str] = []
         params: list[Any] = []
@@ -25,6 +48,9 @@ class DocumentRepository:
         if business_id is not None:
             conditions.append("b.business_id = %s")
             params.append(business_id)
+        if is_archived is not None and DocumentRepository.has_archive_columns():
+            conditions.append("d.is_archived = %s")
+            params.append(is_archived)
         if search and search.strip():
             pattern = f"%{search.strip()}%"
             conditions.append("""(
@@ -48,8 +74,11 @@ class DocumentRepository:
         offset: int = 0,
         sort_by: str = "date",
         sort_order: str = "desc",
+        is_archived: bool | None = None,
     ) -> list[dict[str, Any]]:
-        where_clause, params = DocumentRepository._filters(status, type_id, type_name, business_id, search)
+        where_clause, params = DocumentRepository._filters(
+            status, type_id, type_name, business_id, search, is_archived=is_archived
+        )
         sort_columns = {
             "id": "d.document_id",
             "date": "d.upload_date",
@@ -58,11 +87,16 @@ class DocumentRepository:
         }
         order = "ASC" if sort_order.lower() == "asc" else "DESC"
         order_column = sort_columns.get(sort_by, "d.upload_date")
+        archive_cols = (
+            ", d.is_archived, d.archived_at"
+            if DocumentRepository.has_archive_columns()
+            else ", FALSE AS is_archived, NULL::timestamptz AS archived_at"
+        )
         query = f"""
             SELECT d.document_id, d.user_id, d.type_id, d.file_name,
                    d.file_type, d.upload_date, d.status, d.confidence_score,
                    d.file_path, dt.type_name, u.name AS uploaded_by,
-                   b.business_id, b.business_name, i.total_amount
+                   b.business_id, b.business_name, i.total_amount{archive_cols}
             FROM document d
             LEFT JOIN document_type dt ON d.type_id = dt.type_id
             INNER JOIN app_user u ON d.user_id = u.user_id
@@ -86,8 +120,11 @@ class DocumentRepository:
         type_name: str | None = None,
         business_id: int | None = None,
         search: str | None = None,
+        is_archived: bool | None = None,
     ) -> int:
-        where_clause, params = DocumentRepository._filters(status, type_id, type_name, business_id, search)
+        where_clause, params = DocumentRepository._filters(
+            status, type_id, type_name, business_id, search, is_archived=is_archived
+        )
         query = f"""
             SELECT COUNT(DISTINCT d.document_id)::int AS total
             FROM document d
@@ -104,11 +141,16 @@ class DocumentRepository:
 
     @staticmethod
     def get_document_by_id(document_id: int) -> dict[str, Any] | None:
-        query = """
+        archive_cols = (
+            ", d.is_archived, d.archived_at"
+            if DocumentRepository.has_archive_columns()
+            else ", FALSE AS is_archived, NULL::timestamptz AS archived_at"
+        )
+        query = f"""
             SELECT d.document_id, d.user_id, d.type_id, d.file_name,
                    d.file_type, d.upload_date, d.status, d.confidence_score,
                    d.file_path, dt.type_name, u.name AS uploaded_by,
-                   b.business_id, b.business_name, i.total_amount
+                   b.business_id, b.business_name, i.total_amount{archive_cols}
             FROM document d
             LEFT JOIN document_type dt ON d.type_id = dt.type_id
             INNER JOIN app_user u ON d.user_id = u.user_id
@@ -183,37 +225,75 @@ class DocumentRepository:
             return cur.fetchone()
 
     @staticmethod
-    def has_confirmed_typed_records(document_id: int) -> bool:
-        """Check whether this document is linked to a confirmed invoice, purchase_order, or delivery_challan."""
+    def get_confirmed_linked_records(document_id: int) -> list[str]:
+        """Return names of confirmed business tables referencing this document."""
         query = """
-            SELECT EXISTS (
-                SELECT 1 FROM invoice WHERE document_id = %s
-                UNION ALL
-                SELECT 1 FROM purchase_order WHERE document_id = %s
-                UNION ALL
-                SELECT 1 FROM delivery_challan WHERE document_id = %s
-            ) AS linked;
+            SELECT 'invoice' AS tbl FROM invoice WHERE document_id = %s
+            UNION ALL
+            SELECT 'purchase_order' AS tbl FROM purchase_order WHERE document_id = %s
+            UNION ALL
+            SELECT 'delivery_challan' AS tbl FROM delivery_challan WHERE document_id = %s;
         """
         with get_db_cursor() as cur:
             cur.execute(query, (document_id, document_id, document_id))
-            row = cur.fetchone()
-            return bool(row and row.get("linked"))
+            return sorted({str(row["tbl"]) for row in cur.fetchall() if row.get("tbl")})
+
+    @staticmethod
+    def has_confirmed_typed_records(document_id: int) -> bool:
+        """Check whether this document is linked to a confirmed invoice, purchase_order, or delivery_challan."""
+        return len(DocumentRepository.get_confirmed_linked_records(document_id)) > 0
+
+    @staticmethod
+    def filter_active_document_ids(document_ids: list[int]) -> list[int]:
+        """Return only IDs that exist in PostgreSQL and are not archived."""
+        if not document_ids:
+            return []
+        archive_filter = "AND is_archived = FALSE" if DocumentRepository.has_archive_columns() else ""
+        query = f"""
+            SELECT document_id
+            FROM document
+            WHERE document_id = ANY(%s) {archive_filter}
+            ORDER BY document_id;
+        """
+        with get_db_cursor() as cur:
+            cur.execute(query, (document_ids,))
+            return [int(row["document_id"]) for row in cur.fetchall()]
+
+    @staticmethod
+    def set_archived_state(document_id: int, archived: bool) -> dict[str, Any] | None:
+        if not DocumentRepository.has_archive_columns():
+            return DocumentRepository.get_document_by_id(document_id)
+        query = """
+            UPDATE document
+            SET is_archived = %s,
+                archived_at = CASE WHEN %s THEN NOW() ELSE NULL END
+            WHERE document_id = %s
+            RETURNING document_id;
+        """
+        with get_db_cursor() as cur:
+            cur.execute(query, (archived, archived, document_id))
+            if not cur.fetchone():
+                return None
+        return DocumentRepository.get_document_by_id(document_id)
 
     @staticmethod
     def delete_document(document_id: int) -> bool:
-        query = "DELETE FROM document WHERE document_id = %s RETURNING document_id;"
+        """Delete an unconfirmed document inside a single PostgreSQL transaction."""
         with get_db_cursor() as cur:
-            cur.execute(query, (document_id,))
+            cur.execute("DELETE FROM extracted_data WHERE document_id = %s;", (document_id,))
+            cur.execute("DELETE FROM document_item WHERE document_id = %s;", (document_id,))
+            cur.execute("DELETE FROM document WHERE document_id = %s RETURNING document_id;", (document_id,))
             return bool(cur.fetchone())
 
     @staticmethod
     def check_duplicate_by_filename(business_id: int, file_name: str) -> list[int]:
-        """Check if identical filename was already uploaded for this business."""
-        query = """
+        """Check if identical filename was already uploaded as an active document for this business."""
+        archive_filter = "AND d.is_archived = FALSE" if DocumentRepository.has_archive_columns() else ""
+        query = f"""
             SELECT d.document_id
             FROM document d
             INNER JOIN app_user u ON d.user_id = u.user_id
-            WHERE u.business_id = %s AND LOWER(d.file_name) = LOWER(%s);
+            WHERE u.business_id = %s AND LOWER(d.file_name) = LOWER(%s) {archive_filter};
         """
         with get_db_cursor() as cur:
             cur.execute(query, (business_id, file_name))

@@ -15,7 +15,9 @@ import {
 import { api } from '@/services/api';
 import { AppUser, Business, Supplier, Product } from '@/types';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
-import { Notification } from '@/components/common/Notification';
+import { Notification, AlertType } from '@/components/common/Notification';
+import { AddBusinessModal } from '@/components/business/AddBusinessModal';
+import { notifyBusinessesUpdated } from '@/utils/activeBusiness';
 
 export const BusinessManagementPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'businesses' | 'users' | 'suppliers' | 'products'>('businesses');
@@ -26,40 +28,74 @@ export const BusinessManagementPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [error, setError] = useState('');
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [banner, setBanner] = useState<{ type: AlertType; title: string; message?: string } | null>(null);
+
+  const loadMasterData = async () => {
+    setLoading(true);
+    try {
+      const [bData, sData, pData, uData] = await Promise.all([
+        api.getBusinesses(),
+        api.getSuppliers(),
+        api.getProducts(),
+        api.getUsers(),
+      ]);
+      setBusinesses(bData);
+      setSuppliers(sData);
+      setProducts(pData);
+      setUsers(uData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load master data.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    async function loadMasterData() {
-      setLoading(true);
-      try {
-        const [bData, sData, pData, uData] = await Promise.all([
-          api.getBusinesses(),
-          api.getSuppliers(),
-          api.getProducts(),
-          api.getUsers(),
-        ]);
-        setBusinesses(bData);
-        setSuppliers(sData);
-        setProducts(pData);
-        setUsers(uData);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load master data.');
-      } finally {
-        setLoading(false);
-      }
-    }
     loadMasterData();
   }, []);
+
+  const handleBusinessCreated = async (created: Business) => {
+    setAddModalOpen(false);
+    await loadMasterData();
+    notifyBusinessesUpdated(created.business_id);
+    setBanner({
+      type: 'success',
+      title: 'Enterprise Registered',
+      message: `${created.business_name} (${created.gstin}) was saved to PostgreSQL and added to the Active Business selector.`,
+    });
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Page Header */}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Master Data & Business Directory</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Relational master entities stored in PostgreSQL: Enterprises, Authorized Users, Vendors, and Product Catalogs.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Master Data & Business Directory</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Relational master entities stored in PostgreSQL: Enterprises, Authorized Users, Vendors, and Product Catalogs.
+          </p>
+        </div>
+        {activeTab === 'businesses' && (
+          <button
+            type="button"
+            onClick={() => setAddModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white text-sm font-semibold rounded-lg shadow-sm transition-colors self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            Add Business
+          </button>
+        )}
       </div>
 
+      {banner && (
+        <Notification
+          type={banner.type}
+          title={banner.title}
+          message={banner.message}
+          onClose={() => setBanner(null)}
+        />
+      )}
       {error && <Notification type="error" title="Master data could not be loaded" message={error} />}
 
       {/* Tabs Bar */}
@@ -265,6 +301,12 @@ export const BusinessManagementPage: React.FC = () => {
           )}
         </div>
       )}
+
+      <AddBusinessModal
+        isOpen={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        onSuccess={handleBusinessCreated}
+      />
     </div>
   );
 };

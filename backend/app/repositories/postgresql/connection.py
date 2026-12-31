@@ -32,7 +32,12 @@ def init_postgres_pool():
                 min_size=settings.POSTGRES_MIN_CONNECTIONS,
                 max_size=settings.POSTGRES_MAX_CONNECTIONS,
                 open=False,
-                kwargs={"row_factory": dict_row, "connect_timeout": 2}
+                check=ConnectionPool.check_connection,
+                max_lifetime=1800,
+                max_idle=300,
+                timeout=10,
+                reconnect_timeout=10,
+                kwargs={"row_factory": dict_row, "connect_timeout": 5},
             )
             _pool.open()
             logger.info("PostgreSQL connection pool initialized successfully.")

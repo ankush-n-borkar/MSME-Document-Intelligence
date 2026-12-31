@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
-  Filter,
   Eye,
   CheckSquare,
   Trash2,
   FileText,
   ArrowUpDown,
-  Download,
-  AlertCircle,
   Plus,
+  RefreshCw,
+  Archive,
+  ArchiveRestore,
+  Loader2,
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { Business, DocumentItem } from '@/types';
@@ -19,7 +20,7 @@ import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { formatDate, formatTypeName, formatCurrency } from '@/utils/formatters';
-import { Notification } from '@/components/common/Notification';
+import { AlertType, Notification } from '@/components/common/Notification';
 
 export const DocumentsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -28,13 +29,32 @@ export const DocumentsPage: React.FC = () => {
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionNotification, setActionNotification] = useState<{
+    type: AlertType;
+    title: string;
+    message?: string;
+  } | null>(null);
+  const [reprocessingStatus, setReprocessingStatus] = useState<{
+    documentId: number;
+    progress: number;
+    message: string;
+  } | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [businessFilter, setBusinessFilter] = useState<string>('all');
+  const [archiveView, setArchiveView] = useState<'active' | 'archived'>('active');
 
   // Sorting
   const [sortField, setSortField] = useState<'id' | 'date' | 'confidence' | 'name'>('date');
@@ -47,56 +67,176 @@ export const DocumentsPage: React.FC = () => {
   useEffect(() => {
     let active = true;
     api.getBusinesses().then((rows) => { if (active) setBusinesses(rows); }).catch((err) => {
-      if (active) setError(err instanceof Error ? err.message : 'Unable to load businesses.');
+      if (active) setLoadError(err instanceof Error ? err.message : 'Unable to load businesses.');
     });
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError('');
-      const filters = {
-        status: statusFilter === 'all' ? undefined : statusFilter,
-        type_name: typeFilter === 'all' ? undefined : typeFilter,
-        business_id: businessFilter === 'all' ? undefined : Number(businessFilter),
-        search: searchTerm.trim() || undefined,
-      };
-      try {
-        const [rows, count] = await Promise.all([
-          api.getDocuments({
-            ...filters,
-            sort_by: sortField,
-            sort_order: sortOrder,
-            limit: pageSize,
-            offset: (currentPage - 1) * pageSize,
-          }),
-          api.getDocumentCount(filters),
-        ]);
-        if (active) {
-          setDocuments(rows);
-          setTotalRecords(count.total);
-        }
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load documents.');
-      } finally {
-        if (active) setLoading(false);
+  const fetchDocuments = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    const archived = archiveView === 'archived';
+    const filters = {
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      type_name: typeFilter === 'all' ? undefined : typeFilter,
+      business_id: businessFilter === 'all' ? undefined : Number(businessFilter),
+      search: searchTerm.trim() || undefined,
+      archived,
+    };
+    try {
+      const [rows, count] = await Promise.all([
+        api.getDocuments({
+          ...filters,
+          sort_by: sortField,
+          sort_order: sortOrder,
+          limit: pageSize,
+          offset: (currentPage - 1) * pageSize,
+        }),
+        api.getDocumentCount(filters),
+      ]);
+      if (isMountedRef.current) {
+        setDocuments(rows);
+        setTotalRecords(count.total);
       }
+    } catch (err) {
+      if (isMountedRef.current) {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load documents.');
+      }
+    } finally {
+      if (isMountedRef.current) setLoading(false);
+    }
+  }, [searchTerm, statusFilter, typeFilter, businessFilter, archiveView, sortField, sortOrder, currentPage]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      fetchDocuments();
     }, searchTerm ? 250 : 0);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [searchTerm, statusFilter, typeFilter, businessFilter, sortField, sortOrder, currentPage]);
+    return () => { window.clearTimeout(timer); };
+  }, [fetchDocuments, searchTerm]);
 
   const handleDelete = async (id: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm(`Are you sure you want to delete document #${id}?`)) {
-      try {
-        await api.deleteDocument(id);
-        setDocuments((prev) => prev.filter((d) => d.document_id !== id));
-        setTotalRecords((prev) => Math.max(0, prev - 1));
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to delete document.');
+    setActionNotification(null);
+    if (!window.confirm(`Are you sure you want to permanently delete unconfirmed document #${id}?`)) {
+      return;
+    }
+    try {
+      await api.deleteDocument(id);
+      setDocuments((prev) => prev.filter((d) => d.document_id !== id));
+      setTotalRecords((prev) => Math.max(0, prev - 1));
+      setActionNotification({
+        type: 'success',
+        title: 'Document Deleted',
+        message: `Document #${id} and its associated OCR snapshots were deleted.`,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete document.';
+      const isRestricted = message.toLowerCase().includes('deletion restricted') || message.toLowerCase().includes('confirmed');
+      setActionNotification({
+        type: isRestricted ? 'warning' : 'error',
+        title: isRestricted ? 'Deletion restricted' : 'Failed to delete document',
+        message,
+      });
+    }
+  };
+
+  const handleArchive = async (id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActionNotification(null);
+    try {
+      await api.archiveDocument(id);
+      setDocuments((prev) => prev.filter((d) => d.document_id !== id));
+      setTotalRecords((prev) => Math.max(0, prev - 1));
+      setActionNotification({
+        type: 'success',
+        title: 'Document Archived',
+        message: `Document #${id} was moved to Archived Documents. Confirmed business records remain intact.`,
+      });
+    } catch (err) {
+      setActionNotification({
+        type: 'error',
+        title: 'Archive Failed',
+        message: err instanceof Error ? err.message : 'Unable to archive document.',
+      });
+    }
+  };
+
+  const handleRestore = async (id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActionNotification(null);
+    try {
+      await api.restoreDocument(id);
+      setDocuments((prev) => prev.filter((d) => d.document_id !== id));
+      setTotalRecords((prev) => Math.max(0, prev - 1));
+      setActionNotification({
+        type: 'success',
+        title: 'Document Restored',
+        message: `Document #${id} was restored to Active Documents.`,
+      });
+    } catch (err) {
+      setActionNotification({
+        type: 'error',
+        title: 'Restore Failed',
+        message: err instanceof Error ? err.message : 'Unable to restore document.',
+      });
+    }
+  };
+
+  const handleReprocess = async (id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActionNotification(null);
+    setReprocessingStatus({
+      documentId: id,
+      progress: 10,
+      message: 'Queuing document for OCR and extraction reprocessing...',
+    });
+    try {
+      const initial = await api.reprocessDocument(id, true);
+      if (initial.status === 'processing') {
+        const startedAt = Date.now();
+        while (isMountedRef.current) {
+          if (Date.now() - startedAt > 5 * 60 * 1000) {
+            throw new Error('Reprocessing timed out while waiting for backend status.');
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 750));
+          if (!isMountedRef.current) return;
+
+          const statusRes = await api.getDocumentProcessingStatus(id);
+          setReprocessingStatus({
+            documentId: id,
+            progress: statusRes.progress,
+            message: statusRes.message,
+          });
+          if (statusRes.stage === 'failed' || statusRes.status === 'failed') {
+            throw new Error(statusRes.error || statusRes.message || 'Reprocessing failed.');
+          }
+          if (statusRes.status !== 'processing' && statusRes.stage === 'completed') {
+            setActionNotification({
+              type: 'success',
+              title: `Document #${id} Reprocessed`,
+              message: statusRes.message,
+            });
+            break;
+          }
+        }
+      } else {
+        setActionNotification({
+          type: 'success',
+          title: `Document #${id} Reprocessed`,
+          message: initial.message,
+        });
       }
+      await fetchDocuments();
+    } catch (err) {
+      if (isMountedRef.current) {
+        setActionNotification({
+          type: 'error',
+          title: `Reprocessing Failed (#${id})`,
+          message: err instanceof Error ? err.message : 'Unable to reprocess document.',
+        });
+      }
+    } finally {
+      if (isMountedRef.current) setReprocessingStatus(null);
     }
   };
   const totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
@@ -130,7 +270,41 @@ export const DocumentsPage: React.FC = () => {
         </button>
       </div>
 
-      {error && <Notification type="error" title="Document data could not be loaded" message={error} />}
+      {loadError && (
+        <Notification
+          type="error"
+          title="Document data could not be loaded"
+          message={loadError}
+          onClose={() => setLoadError('')}
+        />
+      )}
+
+      {actionNotification && (
+        <Notification
+          type={actionNotification.type}
+          title={actionNotification.title}
+          message={actionNotification.message}
+          onClose={() => setActionNotification(null)}
+        />
+      )}
+
+      {reprocessingStatus && (
+        <div className="bg-white rounded-xl border border-primary-200 p-4 shadow-sm space-y-2">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-700">
+            <span className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 text-primary-600 animate-spin" />
+              Reprocessing Document #{reprocessingStatus.documentId}: {reprocessingStatus.message}
+            </span>
+            <span className="font-mono text-primary-700">{reprocessingStatus.progress}%</span>
+          </div>
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary-600 transition-all duration-300"
+              style={{ width: `${reprocessingStatus.progress}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-sm space-y-4">
@@ -149,6 +323,20 @@ export const DocumentsPage: React.FC = () => {
               className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
             />
           </div>
+
+          {/* Archive View Filter */}
+          <select
+            value={archiveView}
+            onChange={(e) => {
+              setArchiveView(e.target.value as 'active' | 'archived');
+              setCurrentPage(1);
+            }}
+            aria-label="Archive View"
+            className="bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 py-2 px-3 focus:outline-none focus:border-primary-500 font-medium"
+          >
+            <option value="active">Active Documents</option>
+            <option value="archived">Archived Documents</option>
+          </select>
 
           {/* Status Filter */}
           <select
@@ -308,8 +496,35 @@ export const DocumentsPage: React.FC = () => {
                           <CheckSquare className="w-4 h-4" />
                         </button>
                         <button
+                          onClick={(e) => handleReprocess(doc.document_id, e)}
+                          disabled={reprocessingStatus?.documentId === doc.document_id}
+                          title="Reprocess Document (Re-run OCR & Extraction)"
+                          className="p-1 text-slate-400 hover:text-primary-600 disabled:opacity-40 transition-colors"
+                        >
+                          <RefreshCw
+                            className={`w-4 h-4 ${reprocessingStatus?.documentId === doc.document_id ? 'animate-spin text-primary-600' : ''}`}
+                          />
+                        </button>
+                        {archiveView === 'archived' || doc.is_archived ? (
+                          <button
+                            onClick={(e) => handleRestore(doc.document_id, e)}
+                            title="Restore Archived Document"
+                            className="p-1 text-slate-400 hover:text-emerald-600 transition-colors"
+                          >
+                            <ArchiveRestore className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            onClick={(e) => handleArchive(doc.document_id, e)}
+                            title="Archive Document"
+                            className="p-1 text-slate-400 hover:text-amber-600 transition-colors"
+                          >
+                            <Archive className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
                           onClick={(e) => handleDelete(doc.document_id, e)}
-                          title="Delete Record"
+                          title="Delete Unconfirmed Document"
                           className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />

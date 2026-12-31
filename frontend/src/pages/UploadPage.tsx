@@ -16,7 +16,11 @@ import { Notification, AlertType } from '@/components/common/Notification';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { formatTypeName } from '@/utils/formatters';
-import { getActiveBusinessId } from '@/utils/activeBusiness';
+import {
+  ACTIVE_BUSINESS_EVENT,
+  BUSINESSES_UPDATED_EVENT,
+  getActiveBusinessId,
+} from '@/utils/activeBusiness';
 
 export const UploadPage: React.FC = () => {
   const navigate = useNavigate();
@@ -40,30 +44,46 @@ export const UploadPage: React.FC = () => {
     message?: string;
   } | null>(null);
 
-  const dragTimersRef = useRef<number[]>([]);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      dragTimersRef.current.forEach((id) => window.clearTimeout(id));
-      dragTimersRef.current = [];
+      isMountedRef.current = false;
     };
   }, []);
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getBusinesses(), api.getUsers()]).then(([businessRows, userRows]) => {
-      if (!active) return;
-      setBusinesses(businessRows);
-      setUsers(userRows);
-      const preferred = getActiveBusinessId();
-      const selected = businessRows.some((business) => business.business_id === preferred)
-        ? preferred
-        : businessRows[0]?.business_id;
-      if (selected !== undefined) setBusinessId(selected);
-    }).catch((err) => {
-      if (active) setNotification({ type: 'error', title: 'Business data unavailable', message: err instanceof Error ? err.message : 'Unable to load business accounts.' });
-    });
-    return () => { active = false; };
+    const loadBusinessesAndUsers = () => {
+      Promise.all([api.getBusinesses(), api.getUsers()]).then(([businessRows, userRows]) => {
+        if (!active) return;
+        setBusinesses(businessRows);
+        setUsers(userRows);
+        const preferred = getActiveBusinessId();
+        const selected = businessRows.some((business) => business.business_id === preferred)
+          ? preferred
+          : businessRows[0]?.business_id;
+        if (selected !== undefined) setBusinessId(selected);
+      }).catch((err) => {
+        if (active) setNotification({ type: 'error', title: 'Business data unavailable', message: err instanceof Error ? err.message : 'Unable to load business accounts.' });
+      });
+    };
+
+    loadBusinessesAndUsers();
+    const onActiveBusinessChange = (event: Event) => {
+      const nextId = (event as CustomEvent<number>).detail;
+      if (nextId) setBusinessId(nextId);
+    };
+    const onBusinessesUpdated = () => loadBusinessesAndUsers();
+
+    window.addEventListener(ACTIVE_BUSINESS_EVENT, onActiveBusinessChange);
+    window.addEventListener(BUSINESSES_UPDATED_EVENT, onBusinessesUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(ACTIVE_BUSINESS_EVENT, onActiveBusinessChange);
+      window.removeEventListener(BUSINESSES_UPDATED_EVENT, onBusinessesUpdated);
+    };
   }, []);
 
   const handleDragEnter = (e: React.DragEvent) => {
@@ -125,57 +145,93 @@ export const UploadPage: React.FC = () => {
     }
 
     setUploading(true);
-    setUploadProgress(15);
-    setProcessingStep('Validating file integrity and computing SHA-256 hash...');
+    setUploadProgress(5);
+    setProcessingStep('Uploading file and checking duplicates...');
+    setUploadResult(null);
+    setUploadedDocId(null);
 
     try {
       const formData = new FormData();
       formData.append('file', selectedFile);
       formData.append('user_id', String(selectedUser.user_id));
       formData.append('business_id', String(businessId));
+      formData.append('async_processing', 'true');
       if (typeId > 0) {
         formData.append('type_id', String(typeId));
       }
 
-      // Show pipeline stage indicator while backend runs PaddleOCR + extraction
-      dragTimersRef.current.forEach((id) => window.clearTimeout(id));
-      dragTimersRef.current = [];
-      const t1 = window.setTimeout(() => {
-        setUploadProgress(45);
-        setProcessingStep('Running PaddleOCR text detection and orientation correction...');
-      }, 600);
+      const initialResponse = await api.uploadDocument(formData);
+      let finalResponse: DocumentUploadResult = initialResponse;
 
-      const t2 = window.setTimeout(() => {
-        setUploadProgress(75);
-        setProcessingStep('Classifying document, extracting fields, and validating rules...');
-      }, 1400);
-      dragTimersRef.current = [t1, t2];
+      if (initialResponse.status === 'processing') {
+        setUploadProgress(15);
+        setProcessingStep(initialResponse.message || 'Queued for OCR processing...');
 
-      const response = await api.uploadDocument(formData);
-      dragTimersRef.current.forEach((id) => window.clearTimeout(id));
-      dragTimersRef.current = [];
+        const maxWaitMs = 5 * 60 * 1000;
+        const startedAt = Date.now();
+        while (isMountedRef.current) {
+          if (Date.now() - startedAt > maxWaitMs) {
+            throw new Error('Document processing exceeded the 5-minute polling limit.');
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 750));
+          if (!isMountedRef.current) return;
 
-      setUploadProgress(100);
-      setProcessingStep('Completed! Results persisted to PostgreSQL and MongoDB.');
-      setUploadedDocId(response.document_id);
-      setUploadResult(response);
+          const statusRes = await api.getDocumentProcessingStatus(initialResponse.document_id);
+          setUploadProgress(statusRes.progress);
+          setProcessingStep(statusRes.message);
+
+          if (statusRes.stage === 'failed' || statusRes.status === 'failed') {
+            if (statusRes.result) {
+              finalResponse = statusRes.result;
+              break;
+            }
+            throw new Error(statusRes.error || statusRes.message || 'Document processing failed.');
+          }
+
+          if (statusRes.status !== 'processing' && statusRes.stage === 'completed') {
+            finalResponse = statusRes.result || {
+              ...initialResponse,
+              status: statusRes.status as DocumentUploadResult['status'],
+              message: statusRes.message,
+              stage_timings: statusRes.stage_timings || null,
+            };
+            break;
+          }
+        }
+      }
+
+      if (!isMountedRef.current) return;
+
+      setUploadProgress(finalResponse.status === 'failed' ? 0 : 100);
+      setProcessingStep(
+        finalResponse.status === 'failed'
+          ? finalResponse.message
+          : 'Completed! Results persisted to PostgreSQL and MongoDB.',
+      );
+      setUploadedDocId(finalResponse.document_id);
+      setUploadResult(finalResponse);
 
       setNotification({
-        type: response.partial_failure_warning || response.status === 'failed' ? 'warning' : 'success',
+        type: finalResponse.partial_failure_warning || finalResponse.status === 'failed' ? 'warning' : 'success',
         title:
-          response.status === 'failed'
+          finalResponse.status === 'failed'
             ? 'Document Uploaded, OCR Failed'
             : 'Document Uploaded & Processed',
-        message: response.message,
+        message: finalResponse.message,
       });
     } catch (err: any) {
+      if (!isMountedRef.current) return;
+      setUploadProgress(0);
+      setProcessingStep('');
       setNotification({
         type: 'error',
         title: 'Upload Processing Failed',
         message: err.message || 'An error occurred while uploading the document.',
       });
     } finally {
-      setUploading(false);
+      if (isMountedRef.current) {
+        setUploading(false);
+      }
     }
   };
 

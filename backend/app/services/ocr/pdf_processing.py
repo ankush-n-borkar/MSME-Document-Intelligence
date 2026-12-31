@@ -28,7 +28,7 @@ def get_pdf_page_count(source: Union[str, Path, bytes]) -> int:
 
 def pdf_to_images(
     source: Union[str, Path, bytes],
-    dpi: int = 200,
+    dpi: int = 150,
     max_pages: int = 20,
 ) -> list[np.ndarray]:
     """

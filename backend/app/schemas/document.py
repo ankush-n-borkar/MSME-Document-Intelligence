@@ -1,3 +1,4 @@
+from typing import Any
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -32,6 +33,8 @@ class DocumentRead(DocumentBase):
     total_amount: float | None = None
     file_path: str | None = None
     upload_date: datetime
+    is_archived: bool = False
+    archived_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -50,3 +53,15 @@ class DocumentUploadResponse(BaseModel):
     ocr_word_count: int = 0
     validation_warnings: list[dict] = Field(default_factory=list)
     partial_failure_warning: str | None = None
+    stage_timings: dict[str, Any] | None = None
+
+
+class DocumentProcessingStatusResponse(BaseModel):
+    document_id: int
+    status: str
+    stage: str
+    progress: int = Field(ge=0, le=100)
+    message: str
+    error: str | None = None
+    stage_timings: dict[str, Any] = Field(default_factory=dict)
+    result: DocumentUploadResponse | None = None

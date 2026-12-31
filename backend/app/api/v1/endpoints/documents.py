@@ -1,9 +1,16 @@
 from fastapi import APIRouter, UploadFile, File, Form, Query, status
+from fastapi.concurrency import run_in_threadpool
 from app.services.document_service import DocumentService
-from app.schemas.document import DocumentRead, DocumentUploadResponse, DocumentUpdate
+from app.schemas.document import (
+    DocumentProcessingStatusResponse,
+    DocumentRead,
+    DocumentUploadResponse,
+    DocumentUpdate,
+)
 from app.repositories.postgresql.document_repo import DocumentRepository
 from app.repositories.mongodb.version_repo import MongoVersionRepository
 from app.repositories.mongodb.log_repo import MongoLogRepository
+from app.services.pipeline_service import progress_store
 from app.schemas.processing import DocumentVersionRead, ProcessingLogRead
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
@@ -16,6 +23,7 @@ def list_documents(
     type_name: str | None = Query(None, description="Filter by document type name"),
     business_id: int | None = Query(None, description="Filter by business ID"),
     search: str | None = Query(None, min_length=1, max_length=120, description="Search file, ID, type, business, user, invoice, or supplier"),
+    archived: bool = Query(False, description="Show archived documents instead of active documents"),
     sort_by: str = Query("date", pattern="^(id|date|confidence|name)$"),
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     limit: int = Query(50, ge=1, le=100),
@@ -32,6 +40,7 @@ def list_documents(
         offset=offset,
         sort_by=sort_by,
         sort_order=sort_order,
+        archived=archived,
     )
 
 
@@ -42,14 +51,16 @@ def count_documents(
     type_name: str | None = Query(None),
     business_id: int | None = Query(None, ge=1),
     search: str | None = Query(None, min_length=1, max_length=120),
+    archived: bool = Query(False),
 ):
     return {
-        "total": DocumentRepository.count_documents(
+        "total": DocumentService.count_documents(
             status=status,
             type_id=type_id,
             type_name=type_name,
             business_id=business_id,
             search=search,
+            archived=archived,
         )
     }
 
@@ -70,7 +81,11 @@ async def upload_document(
     file: UploadFile = File(..., description="Document file (PDF, PNG, JPG, JPEG)"),
     user_id: int = Form(1, description="ID of the uploading user"),
     business_id: int = Form(1, description="Business ID to associate document with"),
-    type_id: int | None = Form(None, description="Initial document type ID if known")
+    type_id: int | None = Form(None, description="Initial document type ID if known"),
+    async_processing: bool = Form(
+        False,
+        description="When true, stores file and queues OCR/extraction in background, returning immediately",
+    ),
 ):
     """
     Upload a business document for OCR processing and intelligence extraction.
@@ -81,8 +96,22 @@ async def upload_document(
         file=file,
         user_id=user_id,
         business_id=business_id,
-        type_id=type_id
+        type_id=type_id,
+        async_processing=async_processing,
     )
+
+
+@router.get(
+    "/{document_id}/status",
+    response_model=DocumentProcessingStatusResponse,
+    summary="Get real-time document processing stage and progress",
+)
+async def get_document_processing_status(document_id: int):
+    """Poll current OCR/extraction pipeline stage, progress percentage, timings, and final result."""
+    tracked = progress_store.get(document_id)
+    if tracked is not None:
+        return DocumentProcessingStatusResponse(**tracked)
+    return await run_in_threadpool(DocumentService.get_processing_status, document_id)
 
 
 @router.post(
@@ -90,9 +119,35 @@ async def upload_document(
     response_model=DocumentUploadResponse,
     summary="Re-run OCR and extraction pipeline on an uploaded document"
 )
-def process_existing_document(document_id: int):
+def process_existing_document(
+    document_id: int,
+    async_processing: bool = Query(
+        False,
+        description="When true, queues reprocessing in background and returns immediately",
+    ),
+):
     """Execute or re-run the PaddleOCR + classification + extraction + validation pipeline."""
-    return DocumentService.reprocess_document(document_id)
+    return DocumentService.reprocess_document(document_id, async_processing=async_processing)
+
+
+@router.post(
+    "/{document_id}/archive",
+    response_model=DocumentRead,
+    summary="Archive a document without breaking confirmed business links",
+)
+def archive_document(document_id: int):
+    """Soft-archive a document so it is hidden from the default listing while preserving relational integrity."""
+    return DocumentService.archive_document(document_id)
+
+
+@router.post(
+    "/{document_id}/restore",
+    response_model=DocumentRead,
+    summary="Restore an archived document",
+)
+def restore_document(document_id: int):
+    """Restore a previously archived document back to the active listing."""
+    return DocumentService.restore_document(document_id)
 
 
 @router.put("/{document_id}", response_model=DocumentRead, summary="Update document metadata")

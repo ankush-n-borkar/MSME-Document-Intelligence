@@ -2,7 +2,9 @@ from unittest.mock import patch, MagicMock
 import pytest
 from fastapi import HTTPException
 from app.main import app, root, health_check
-from app.api.v1.endpoints.business import list_businesses, get_business
+from app.api.v1.endpoints.business import create_business, list_businesses, get_business
+from app.repositories.postgresql.business_repo import BusinessRepository, DuplicateBusinessError
+from app.schemas.business import BusinessCreate
 from app.api.v1.endpoints.suppliers import list_suppliers, get_supplier
 from app.api.v1.endpoints.products import list_products
 from app.api.v1.endpoints.documents import (
@@ -93,6 +95,91 @@ def test_get_business_found_and_not_found():
         assert exc.value.status_code == 404
 
 
+def test_create_business_validation_and_persistence():
+    from contextlib import contextmanager
+    from pydantic import ValidationError
+
+    # Invalid GSTIN rejected
+    with pytest.raises(ValidationError):
+        BusinessCreate(
+            business_name="Apex Engineering",
+            industry_type="Manufacturing",
+            gstin="INVALIDGSTIN123",
+            address="Plot 10",
+            city="Bengaluru",
+            state="Karnataka",
+            pin_code="560058",
+            phone="+91-80-23456789",
+            email="admin@apex.in",
+        )
+
+    # Empty business name rejected
+    with pytest.raises(ValidationError):
+        BusinessCreate(
+            business_name="   ",
+            industry_type="Manufacturing",
+            gstin="29AABCA1234F1Z5",
+            address="Plot 10",
+            city="Bengaluru",
+            state="Karnataka",
+            pin_code="560058",
+            phone="+91-80-23456789",
+            email="admin@apex.in",
+        )
+
+    payload = BusinessCreate(
+        business_name="Apex Precision Engineering",
+        industry_type="Manufacturing",
+        gstin="29aabca1234f1z5",
+        address="Plot 10, Peenya",
+        city="Bengaluru",
+        state="Karnataka",
+        pin_code="560058",
+        phone="+91-80-23456789",
+        email="ADMIN@APEX.IN",
+    )
+    assert payload.gstin == "29AABCA1234F1Z5"
+    assert payload.email == "admin@apex.in"
+
+    # Verify BusinessRepository.create_business inserts both business and default app_user
+    executed = []
+
+    class _FakeBizCur:
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+            self._sql = " ".join(sql.split()).lower()
+
+        def fetchone(self):
+            if "insert into business" in self._sql:
+                return {
+                    "business_id": 4,
+                    "business_name": "Apex Precision Engineering",
+                    "gstin": "29AABCA1234F1Z5",
+                    "industry_type": "Manufacturing",
+                    "phone": "+91-80-23456789",
+                    "address": "Plot 10, Peenya, Bengaluru, Karnataka - 560058",
+                    "created_at": None,
+                }
+            return None
+
+    @contextmanager
+    def _ctx():
+        yield _FakeBizCur()
+
+    with patch("app.repositories.postgresql.business_repo.get_db_cursor", _ctx):
+        created = create_business(payload)
+
+    assert created.business_id == 4
+    assert created.gstin == "29AABCA1234F1Z5"
+    assert any("insert into app_user" in " ".join(sql.split()).lower() for sql, _ in executed)
+
+    # Duplicate GSTIN returns HTTP 409
+    with patch("app.repositories.postgresql.business_repo.BusinessRepository.create_business", side_effect=DuplicateBusinessError("duplicate GSTIN")):
+        with pytest.raises(HTTPException) as exc:
+            create_business(payload)
+        assert exc.value.status_code == 409
+
+
 def test_list_and_get_suppliers():
     fake = {"supplier_id": 1, "business_id": 1, "supplier_name": "Tech Comp", "created_at": None}
     with patch("app.repositories.postgresql.supplier_repo.SupplierRepository.list_suppliers", return_value=[fake]), \
@@ -132,12 +219,13 @@ def test_document_update_and_delete():
     }
     with patch("app.repositories.postgresql.document_repo.DocumentRepository.get_document_by_id", return_value=fake_doc), \
          patch("app.repositories.postgresql.document_repo.DocumentRepository.update_document", return_value=fake_doc), \
-         patch("app.repositories.postgresql.document_repo.DocumentRepository.has_confirmed_typed_records", return_value=False), \
+         patch("app.repositories.postgresql.document_repo.DocumentRepository.get_confirmed_linked_records", return_value=[]), \
          patch("app.repositories.postgresql.document_repo.DocumentRepository.delete_document", return_value=True), \
          patch("app.repositories.mongodb.ocr_repo.MongoOCRRepository.delete_by_document", return_value=1), \
          patch("app.repositories.mongodb.extraction_repo.MongoExtractionRepository.delete_by_document", return_value=1), \
          patch("app.repositories.mongodb.version_repo.MongoVersionRepository.delete_by_document", return_value=1), \
-         patch("app.repositories.mongodb.log_repo.MongoLogRepository.delete_by_document", return_value=2):
+         patch("app.repositories.mongodb.log_repo.MongoLogRepository.delete_by_document", return_value=2), \
+         patch("app.repositories.mongodb.archive_repo.MongoArchiveRepository.delete_by_document", return_value=0):
 
         updated = update_document(1, DocumentUpdate(status="completed", confidence_score=0.95))
         assert updated.status == "completed"
@@ -149,7 +237,7 @@ def test_document_update_and_delete():
 def test_delete_confirmed_document_returns_409():
     fake_doc = {"document_id": 1, "file_name": "inv.pdf", "file_path": "storage/uploads/2026/08/inv.pdf"}
     with patch("app.repositories.postgresql.document_repo.DocumentRepository.get_document_by_id", return_value=fake_doc), \
-         patch("app.repositories.postgresql.document_repo.DocumentRepository.has_confirmed_typed_records", return_value=True):
+         patch("app.repositories.postgresql.document_repo.DocumentRepository.get_confirmed_linked_records", return_value=["invoice"]):
         with pytest.raises(HTTPException) as exc:
             delete_document(1)
         assert exc.value.status_code == 409
@@ -267,10 +355,15 @@ def test_dashboard_analytics_uses_sql_aggregates():
 
 
 def test_document_count_endpoint():
-    with patch("app.repositories.postgresql.document_repo.DocumentRepository.count_documents", return_value=4) as count:
-        result = count_documents(status="pending", type_name="invoice", business_id=2, search="Acme")
+    with (
+        patch("app.repositories.postgresql.document_repo.DocumentRepository.has_archive_columns", return_value=True),
+        patch("app.repositories.postgresql.document_repo.DocumentRepository.count_documents", return_value=4) as count,
+    ):
+        result = count_documents(status="pending", type_name="invoice", business_id=2, search="Acme", archived=False)
     assert result == {"total": 4}
-    count.assert_called_once_with(status="pending", type_id=None, type_name="invoice", business_id=2, search="Acme")
+    count.assert_called_once_with(
+        status="pending", type_id=None, type_name="invoice", business_id=2, search="Acme", is_archived=False
+    )
 
 
 def test_users_endpoint_excludes_password_hash():
@@ -282,3 +375,88 @@ def test_users_endpoint_excludes_password_hash():
         result = list_users()
     assert result[0].business_name == "Example Business"
     assert not hasattr(result[0], "password_hash")
+
+
+def test_delete_confirmed_document_returns_clear_409_message():
+    from app.services.document_service import DocumentService
+    from fastapi import HTTPException
+
+    with (
+        patch("app.services.document_service.DocumentRepository.get_document_by_id", return_value={"document_id": 29}),
+        patch("app.services.document_service.DocumentRepository.get_confirmed_linked_records", return_value=["invoice"]),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            DocumentService.delete_document(29)
+
+    assert exc.value.status_code == 409
+    assert "Deletion restricted" in exc.value.detail
+    assert "reprocess or archive it instead" in exc.value.detail
+
+
+def test_delete_unconfirmed_document_cleans_up_pg_and_mongo():
+    from app.services.document_service import DocumentService
+
+    with (
+        patch("app.services.document_service.DocumentRepository.get_document_by_id", return_value={"document_id": 99, "file_path": ""}),
+        patch("app.services.document_service.DocumentRepository.get_confirmed_linked_records", return_value=[]),
+        patch("app.services.document_service.DocumentRepository.delete_document", return_value=True) as mock_del,
+        patch("app.services.document_service.MongoOCRRepository.delete_by_document") as m_ocr,
+        patch("app.services.document_service.MongoExtractionRepository.delete_by_document") as m_ext,
+        patch("app.services.document_service.MongoVersionRepository.delete_by_document") as m_ver,
+        patch("app.services.document_service.MongoLogRepository.delete_by_document") as m_log,
+        patch("app.services.document_service.MongoArchiveRepository.delete_by_document") as m_arch,
+    ):
+        res = DocumentService.delete_document(99)
+
+    assert res["success"] is True
+    mock_del.assert_called_once_with(99)
+    m_ocr.assert_called_once_with(99)
+    m_ext.assert_called_once_with(99)
+    m_ver.assert_called_once_with(99)
+    m_log.assert_called_once_with(99)
+    m_arch.assert_called_once_with(99)
+
+
+def test_archive_and_restore_document():
+    from datetime import datetime, timezone
+    from app.services.document_service import DocumentService
+
+    now = datetime.now(timezone.utc)
+    base_doc = {
+        "document_id": 29,
+        "user_id": 1,
+        "type_id": 1,
+        "file_name": "inv.pdf",
+        "file_type": "pdf",
+        "upload_date": now,
+        "status": "completed",
+        "confidence_score": 0.95,
+        "file_path": "storage/uploads/inv.pdf",
+        "is_archived": False,
+        "archived_at": None,
+    }
+    with (
+        patch("app.services.document_service.DocumentRepository.get_document_by_id", return_value=base_doc),
+        patch("app.services.document_service.DocumentRepository.has_archive_columns", return_value=False),
+        patch("app.services.document_service.DocumentRepository.set_archived_state", return_value=base_doc),
+        patch("app.services.document_service.MongoArchiveRepository.set_archived", return_value={"document_id": 29, "is_archived": True, "archived_at": now}),
+        patch("app.services.document_service.MongoLogRepository.create_log"),
+    ):
+        archived = DocumentService.archive_document(29)
+        restored = DocumentService.restore_document(29)
+
+    assert archived.is_archived is True
+    assert restored.is_archived is False
+
+
+def test_duplicate_hash_ignores_archived_or_deleted_documents():
+    from app.services.pipeline_service import pipeline_service
+
+    with (
+        patch("app.services.pipeline_service.MongoLogRepository.find_document_ids_by_sha256", return_value=[99, 29]),
+        patch("app.services.pipeline_service.DocumentRepository.filter_active_document_ids", return_value=[29]),
+        patch("app.services.pipeline_service.DocumentRepository.has_archive_columns", return_value=False),
+        patch("app.services.pipeline_service.MongoArchiveRepository.get_archived_ids", return_value={29}),
+    ):
+        # Should NOT raise 409 because 99 was deleted and 29 is archived
+        pipeline_service._check_duplicate_hash("hash-abc")

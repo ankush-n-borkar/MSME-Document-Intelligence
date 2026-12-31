@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query, status
-from app.repositories.postgresql.business_repo import BusinessRepository
-from app.schemas.business import BusinessRead
+import psycopg
+from app.repositories.postgresql.business_repo import BusinessRepository, DuplicateBusinessError
+from app.schemas.business import BusinessCreate, BusinessRead
 
 router = APIRouter(prefix="/businesses", tags=["Business"])
 
@@ -13,6 +14,26 @@ def list_businesses(
     """Retrieve list of MSME enterprises registered in the system."""
     rows = BusinessRepository.list_businesses(limit=limit, offset=offset)
     return [BusinessRead(**r) for r in rows]
+
+
+@router.post(
+    "",
+    response_model=BusinessRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register a new MSME enterprise"
+)
+def create_business(payload: BusinessCreate):
+    """Register a new MSME enterprise and its primary admin user in PostgreSQL."""
+    try:
+        created = BusinessRepository.create_business(**payload.model_dump())
+        return BusinessRead(**created)
+    except DuplicateBusinessError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except psycopg.errors.UniqueViolation as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A business with this GSTIN or email already exists.",
+        ) from exc
 
 
 @router.get("/{business_id}", response_model=BusinessRead, summary="Get business by ID")

@@ -16,7 +16,12 @@ import {
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { AppUser, Business } from '@/types';
-import { getActiveBusinessId, setActiveBusinessId } from '@/utils/activeBusiness';
+import {
+  ACTIVE_BUSINESS_EVENT,
+  BUSINESSES_UPDATED_EVENT,
+  getActiveBusinessId,
+  setActiveBusinessId,
+} from '@/utils/activeBusiness';
 
 export const AppLayout: React.FC = () => {
   const navigate = useNavigate();
@@ -27,22 +32,38 @@ export const AppLayout: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getBusinesses(), api.getUsers()]).then(([businessRows, userRows]) => {
-      if (!active) return;
-      setBusinesses(businessRows);
-      setUsers(userRows);
-      const stored = getActiveBusinessId();
-      const selected = businessRows.some((business) => business.business_id === stored)
-        ? stored
-        : businessRows[0]?.business_id;
-      if (selected !== undefined) {
-        setSelectedBusinessId(selected);
-        setActiveBusinessId(selected);
-      }
-    }).catch(() => {
-      if (active) setBusinesses([]);
-    });
-    return () => { active = false; };
+    const loadDirectory = () => {
+      Promise.all([api.getBusinesses(), api.getUsers()]).then(([businessRows, userRows]) => {
+        if (!active) return;
+        setBusinesses(businessRows);
+        setUsers(userRows);
+        const stored = getActiveBusinessId();
+        const selected = businessRows.some((business) => business.business_id === stored)
+          ? stored
+          : businessRows[0]?.business_id;
+        if (selected !== undefined) {
+          setSelectedBusinessId(selected);
+          setActiveBusinessId(selected);
+        }
+      }).catch(() => {
+        if (active) setBusinesses([]);
+      });
+    };
+
+    loadDirectory();
+    const onActiveBusinessChanged = (event: Event) => {
+      const id = (event as CustomEvent<number>).detail;
+      if (id) setSelectedBusinessId(id);
+    };
+    const onBusinessesUpdated = () => loadDirectory();
+
+    window.addEventListener(ACTIVE_BUSINESS_EVENT, onActiveBusinessChanged);
+    window.addEventListener(BUSINESSES_UPDATED_EVENT, onBusinessesUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(ACTIVE_BUSINESS_EVENT, onActiveBusinessChanged);
+      window.removeEventListener(BUSINESSES_UPDATED_EVENT, onBusinessesUpdated);
+    };
   }, []);
 
   const selectedBusinessUser = users.find((user) => user.business_id === selectedBusinessId);

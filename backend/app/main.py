@@ -1,4 +1,6 @@
 import logging
+import os
+import threading
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,6 +8,7 @@ from app.core.config import settings
 from app.api.v1.router import api_router
 from app.repositories.postgresql.connection import init_postgres_pool, close_postgres_pool, check_postgres_health
 from app.repositories.mongodb.connection import close_mongo_client, check_mongo_health
+from app.services.ocr.ocr_engine import ocr_engine
 
 logging.basicConfig(
     level=logging.INFO,
@@ -16,9 +19,11 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: attempt to initialize database pool
+    # Startup: attempt to initialize database pool and pre-warm PaddleOCR in background
     logger.info("Initializing backend application resources...")
     init_postgres_pool()
+    if os.getenv("DISABLE_OCR_WARMUP", "false").lower() not in ("true", "1", "yes"):
+        threading.Thread(target=ocr_engine.warm_up, name="ocr-warmup", daemon=True).start()
     yield
     # Shutdown: gracefully close pools
     logger.info("Shutting down backend application resources...")

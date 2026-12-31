@@ -144,6 +144,26 @@ class ExtractionService:
         extracted_dict: dict = {}
         if review.create_new_version:
             try:
+                latest = MongoVersionRepository.get_latest_version(document_id)
+                raw_ocr = latest.get("ocr_text", "") if latest else ""
+
+                # Preserve existing line_items from PostgreSQL or prior MongoDB snapshot
+                preserved_items = [
+                    {
+                        "document_item_id": item.get("document_item_id"),
+                        "product_id": item.get("product_id"),
+                        "product_name": item.get("product_name"),
+                        "description": item.get("description"),
+                        "quantity": float(item["quantity"]) if item.get("quantity") is not None else None,
+                        "unit_price": float(item["unit_price"]) if item.get("unit_price") is not None else None,
+                        "tax_amount": float(item.get("tax_amount") or 0),
+                        "discount": float(item.get("discount") or 0),
+                    }
+                    for item in DocumentItemRepository.get_items_by_document(document_id)
+                ]
+                if not preserved_items and latest and isinstance(latest.get("extracted_json"), dict):
+                    preserved_items = latest["extracted_json"].get("line_items") or []
+
                 extracted_dict = {
                     "document_type": doc_type,
                     "flat_fields": {f.field_name: f.field_value for f in review.fields},
@@ -151,15 +171,13 @@ class ExtractionService:
                         f.field_name: {"value": f.field_value, "confidence": f.confidence_score or 1.0}
                         for f in review.fields
                     },
+                    "line_items": preserved_items,
                     "validation": revalidated.to_dict(),
                     "validation_warnings": warnings_dicts,
                     "user_reviewed": True,
                 }
                 if review.comment:
                     extracted_dict["review_comment"] = review.comment
-
-                latest = MongoVersionRepository.get_latest_version(document_id)
-                raw_ocr = latest.get("ocr_text", "") if latest else ""
 
                 MongoVersionRepository.create_version(
                     document_id=document_id,

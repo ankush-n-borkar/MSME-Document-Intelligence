@@ -1,9 +1,11 @@
 import {
   Business,
+  BusinessCreatePayload,
   AppUser,
   DashboardAnalytics,
   DashboardStatistics,
   DocumentItem,
+  DocumentProcessingStatus,
   DocumentUploadResult,
   DocumentVersion,
   ExtractionListResponse,
@@ -27,7 +29,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let message = `Request failed (${response.status})`;
     try {
       const body = await response.json();
-      message = body.detail || message;
+      if (Array.isArray(body.detail)) {
+        message = body.detail.map((item: any) => item?.msg || JSON.stringify(item)).join('; ');
+      } else {
+        message = body.detail || message;
+      }
     } catch {
       // Keep the HTTP status message when the server did not return JSON.
     }
@@ -36,7 +42,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-function queryString(values: Record<string, string | number | undefined>): string {
+function queryString(values: Record<string, string | number | boolean | undefined>): string {
   const query = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
     if (value !== undefined && value !== '') query.set(key, String(value));
@@ -57,11 +63,13 @@ export const api = {
 
   getDocuments: (params?: {
     status?: string; type_id?: number; type_name?: string; business_id?: number; search?: string;
-    sort_by?: string; sort_order?: string; limit?: number; offset?: number;
+    archived?: boolean; sort_by?: string; sort_order?: string; limit?: number; offset?: number;
   }) =>
     request<DocumentItem[]>(`/documents${queryString(params || {})}`),
 
-  getDocumentCount: (params?: { status?: string; type_id?: number; type_name?: string; business_id?: number; search?: string }) =>
+  getDocumentCount: (params?: {
+    status?: string; type_id?: number; type_name?: string; business_id?: number; search?: string; archived?: boolean;
+  }) =>
     request<{ total: number }>(`/documents/count${queryString(params || {})}`),
 
   getDocument: (id: number) =>
@@ -69,6 +77,20 @@ export const api = {
 
   uploadDocument: (formData: FormData) =>
     request<DocumentUploadResult>('/documents/upload', { method: 'POST', body: formData }),
+
+  reprocessDocument: (id: number, asyncProcessing = true) =>
+    request<DocumentUploadResult>(`/documents/${id}/process${queryString({ async_processing: asyncProcessing })}`, {
+      method: 'POST',
+    }),
+
+  archiveDocument: (id: number) =>
+    request<DocumentItem>(`/documents/${id}/archive`, { method: 'POST' }),
+
+  restoreDocument: (id: number) =>
+    request<DocumentItem>(`/documents/${id}/restore`, { method: 'POST' }),
+
+  getDocumentProcessingStatus: (id: number) =>
+    request<DocumentProcessingStatus>(`/documents/${id}/status`),
 
   updateDocument: (id: number, data: { status?: string; type_id?: number; confidence_score?: number }) =>
     request<DocumentItem>(`/documents/${id}`, {
@@ -117,6 +139,13 @@ export const api = {
 
   getBusinesses: () =>
     request<Business[]>('/businesses'),
+
+  createBusiness: (payload: BusinessCreatePayload) =>
+    request<Business>('/businesses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   getUsers: (businessId?: number) =>
     request<AppUser[]>(`/users${queryString({ business_id: businessId })}`),

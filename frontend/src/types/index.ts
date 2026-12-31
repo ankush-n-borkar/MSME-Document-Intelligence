@@ -17,6 +17,8 @@ export interface DocumentItem {
   business_id?: number | null;
   business_name?: string | null;
   total_amount?: number | null;
+  is_archived?: boolean;
+  archived_at?: string | null;
 }
 
 export interface ExtractedFieldItem {
@@ -67,6 +69,18 @@ export interface DocumentUploadResult {
   ocr_word_count?: number;
   validation_warnings?: ValidationWarning[];
   partial_failure_warning?: string | null;
+  stage_timings?: Record<string, unknown> | null;
+}
+
+export interface DocumentProcessingStatus {
+  document_id: number;
+  status: string;
+  stage: string;
+  progress: number;
+  message: string;
+  error?: string | null;
+  stage_timings?: Record<string, unknown>;
+  result?: DocumentUploadResult | null;
 }
 
 export interface DocumentVersion {
@@ -98,6 +112,18 @@ export interface Business {
   phone?: string | null;
   address?: string | null;
   created_at?: string | null;
+}
+
+export interface BusinessCreatePayload {
+  business_name: string;
+  industry_type: string;
+  gstin?: string;
+  address?: string;
+  city: string;
+  state: string;
+  pin_code: string;
+  phone?: string;
+  email?: string;
 }
 
 export interface AppUser {
