@@ -228,7 +228,7 @@ export const DashboardPage: React.FC = () => {
               <p className="text-xs text-slate-500 mt-0.5">Monthly distribution of incoming business files</p>
             </div>
             <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-full">
-              <span>PostgreSQL live data</span>
+              <span>Live workspace data</span>
             </div>
           </div>
           <div className="h-64 w-full">
@@ -306,7 +306,7 @@ export const DashboardPage: React.FC = () => {
         <div className="bg-white rounded-xl border border-slate-200/80 p-6 shadow-sm flex flex-col">
           <div>
             <h2 className="text-base font-bold text-slate-900">Processing Status</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Current PostgreSQL document states</p>
+            <p className="text-xs text-slate-500 mt-0.5">Current document workflow states</p>
           </div>
           {pieStatusData.length === 0 ? <p className="py-10 text-center text-xs text-slate-500">No documents recorded.</p> : (
             <>

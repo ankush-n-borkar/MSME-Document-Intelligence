@@ -62,7 +62,7 @@ export const BusinessManagementPage: React.FC = () => {
     setBanner({
       type: 'success',
       title: 'Enterprise Registered',
-      message: `${created.business_name} (${created.gstin}) was saved to PostgreSQL and added to the Active Business selector.`,
+      message: `${created.business_name}${created.gstin ? ` (${created.gstin})` : ''} was registered and added to the Active Business selector.`,
     });
   };
 
@@ -71,9 +71,9 @@ export const BusinessManagementPage: React.FC = () => {
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Master Data & Business Directory</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Master Data &amp; Business Directory</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Relational master entities stored in PostgreSQL: Enterprises, Authorized Users, Vendors, and Product Catalogs.
+            Manage registered Enterprises, Authorized Users, Vendors, and Product Catalogs.
           </p>
         </div>
         {activeTab === 'businesses' && (

@@ -206,7 +206,7 @@ export const UploadPage: React.FC = () => {
       setProcessingStep(
         finalResponse.status === 'failed'
           ? finalResponse.message
-          : 'Completed! Results persisted to PostgreSQL and MongoDB.',
+          : 'Completed! Document extracted and saved.',
       );
       setUploadedDocId(finalResponse.document_id);
       setUploadResult(finalResponse);

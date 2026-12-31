@@ -138,7 +138,7 @@ export const ReviewPage: React.FC = () => {
       setNotification({
         type: 'success',
         title: 'Corrections Saved Successfully',
-        message: 'Updated PostgreSQL extracted_data and recorded a new MongoDB version snapshot.',
+        message: 'Updated extracted fields and recorded a new revision in document history.',
       });
     } catch (err: any) {
       setNotification({
@@ -158,7 +158,7 @@ export const ReviewPage: React.FC = () => {
       setNotification({
         type: 'success',
         title: 'Document Approved',
-        message: 'Document status marked as Completed in PostgreSQL.',
+        message: 'Document approved and promoted to confirmed business records.',
       });
       if (currentDoc) setCurrentDoc({ ...currentDoc, status: 'completed' });
     } catch (err: any) {
@@ -241,7 +241,7 @@ export const ReviewPage: React.FC = () => {
               <pre className="whitespace-pre-wrap">{ocrText}</pre>
             </div>
             <div className="p-3 border-t border-slate-200 bg-slate-50 text-[11px] text-slate-500 flex justify-between">
-              <span>Source: MongoDB document_versions</span>
+              <span>OCR Recognition Output</span>
               <span>Document #{currentDoc?.document_id}</span>
             </div>
           </div>
@@ -251,7 +251,7 @@ export const ReviewPage: React.FC = () => {
             <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-primary-600" />
-                <h3 className="text-sm font-bold text-slate-900">Structured Fields (PostgreSQL)</h3>
+                <h3 className="text-sm font-bold text-slate-900">Extracted Fields</h3>
               </div>
               <span className="text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
                 Live Edit Mode

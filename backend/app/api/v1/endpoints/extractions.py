@@ -1,4 +1,6 @@
-from fastapi import APIRouter
+from typing import Any
+from fastapi import APIRouter, Depends
+from app.api.deps import get_current_user, require_roles
 from app.services.extraction_service import ExtractionService
 from app.schemas.extraction import (
     ExtractionListResponse,
@@ -14,7 +16,10 @@ router = APIRouter(prefix="/documents", tags=["Extractions & Review"])
     response_model=ExtractionListResponse,
     summary="Get extracted fields for a document"
 )
-def get_document_extractions(document_id: int):
+def get_document_extractions(
+    document_id: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     """
     Retrieve reviewable structured key-value pairs from PostgreSQL,
     combined with raw OCR text and unstructured JSON from MongoDB.
@@ -29,7 +34,8 @@ def get_document_extractions(document_id: int):
 )
 def update_document_extractions(
     document_id: int,
-    payload: ExtractionReviewRequest
+    payload: ExtractionReviewRequest,
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "reviewer")),
 ):
     """
     Save user-corrected extracted field values. Updates PostgreSQL extracted_data,
@@ -47,7 +53,8 @@ def update_document_extractions(
 )
 def approve_document(
     document_id: int,
-    payload: DocumentDecisionRequest = DocumentDecisionRequest()
+    payload: DocumentDecisionRequest = DocumentDecisionRequest(),
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "reviewer")),
 ):
     """
     Mark document as completed/approved. Updates PostgreSQL status and logs decision in MongoDB.
@@ -64,7 +71,8 @@ def approve_document(
 )
 def reject_document(
     document_id: int,
-    payload: DocumentDecisionRequest = DocumentDecisionRequest()
+    payload: DocumentDecisionRequest = DocumentDecisionRequest(),
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "reviewer")),
 ):
     """
     Mark document as rejected/failed with reason. Updates PostgreSQL status and logs in MongoDB.

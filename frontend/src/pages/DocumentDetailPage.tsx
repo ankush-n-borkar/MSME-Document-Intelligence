@@ -201,7 +201,7 @@ export const DocumentDetailPage: React.FC = () => {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <History className="w-4 h-4 text-primary-600" />
-                MongoDB Version Snapshots
+                Document Version History
               </h3>
               <span className="text-[11px] font-mono text-slate-400">{versions.length} versions</span>
             </div>
@@ -256,10 +256,10 @@ export const DocumentDetailPage: React.FC = () => {
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Layers className="w-4 h-4 text-primary-600" />
-                  PostgreSQL Normalized Fields (extracted_data)
+                  Extracted Business Fields
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Structured key-value pairs stored in relational database
+                  Structured key-value pairs extracted and verified for this document
                 </p>
               </div>
               <button
@@ -350,10 +350,10 @@ export const DocumentDetailPage: React.FC = () => {
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Activity className="w-4 h-4 text-emerald-600" />
-                  AI Model Processing Telemetry (MongoDB processing_logs)
+                  Processing Telemetry &amp; Audit Logs
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Chronological execution trace across PaddleOCR and classifier models
+                  Chronological execution trace across OCR, classification, and extraction stages
                 </p>
               </div>
             </div>

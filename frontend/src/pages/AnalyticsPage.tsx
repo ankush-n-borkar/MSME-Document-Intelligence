@@ -65,7 +65,7 @@ export const AnalyticsPage: React.FC = () => {
     };
   }, [refreshKey, businessId]);
 
-  if (loading && !data) return <LoadingSpinner message="Loading live analytics from PostgreSQL..." />;
+  if (loading && !data) return <LoadingSpinner message="Loading business intelligence analytics..." />;
   if (!data && error) {
     return (
       <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800" role="alert">
@@ -90,7 +90,7 @@ export const AnalyticsPage: React.FC = () => {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Document Intelligence Analytics</h1>
-          <p className="text-sm text-slate-500 mt-1">Live aggregates from PostgreSQL business and document records.</p>
+          <p className="text-sm text-slate-500 mt-1">Real-time operational metrics across enterprises, documents, and suppliers.</p>
         </div>
         <button onClick={() => { setLoading(true); setRefreshKey((key) => key + 1); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
           <RefreshCw className="h-4 w-4" /> Refresh

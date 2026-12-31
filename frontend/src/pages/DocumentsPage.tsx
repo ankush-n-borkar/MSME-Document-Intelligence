@@ -258,7 +258,7 @@ export const DocumentsPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Document Management</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Search, filter, inspect and review all business documents stored in PostgreSQL.
+            Search, filter, inspect, reprocess, archive, and review all business documents.
           </p>
         </div>
         <button
@@ -390,7 +390,7 @@ export const DocumentsPage: React.FC = () => {
 
       {/* Main Table */}
       {loading ? (
-        <LoadingSpinner message="Querying PostgreSQL documents registry..." />
+        <LoadingSpinner message="Loading business documents..." />
       ) : paginatedDocs.length === 0 ? (
         <EmptyState
           title="No documents matching criteria"

@@ -1,4 +1,5 @@
 import {
+  AuthTokenResponse,
   Business,
   BusinessCreatePayload,
   AppUser,
@@ -12,15 +13,42 @@ import {
   ProcessingLog,
   Product,
   RecentDocument,
+  SetupStatusResponse,
   Supplier,
+  UserCreatePayload,
+  UserUpdatePayload,
 } from '@/types';
 
 const API_BASE = '/api/v1';
+const TOKEN_KEY = 'documind_auth_token';
+export const AUTH_EXPIRED_EVENT = 'documind:auth-expired';
+
+export function getStoredToken(): string | null {
+  return window.localStorage.getItem(TOKEN_KEY) || window.sessionStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null, rememberMe = true): void {
+  window.localStorage.removeItem(TOKEN_KEY);
+  window.sessionStorage.removeItem(TOKEN_KEY);
+  if (token) {
+    if (rememberMe) {
+      window.localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.setItem(TOKEN_KEY, token);
+    }
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, init);
+    response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   } catch {
     throw new Error('The API is unavailable. Check that the backend is running.');
   }
@@ -36,6 +64,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
     } catch {
       // Keep the HTTP status message when the server did not return JSON.
+    }
+    if (response.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/setup')) {
+      setStoredToken(null);
+      window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
     }
     throw new Error(message);
   }
@@ -149,6 +181,63 @@ export const api = {
 
   getUsers: (businessId?: number) =>
     request<AppUser[]>(`/users${queryString({ business_id: businessId })}`),
+
+  createUser: (payload: UserCreatePayload) =>
+    request<AppUser>('/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateUser: (userId: number, payload: UserUpdatePayload) =>
+    request<AppUser>(`/users/${userId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getSetupStatus: () =>
+    request<SetupStatusResponse>('/auth/setup-status'),
+
+  setupInitialAdmin: (payload: {
+    name: string;
+    email: string;
+    password: string;
+    business_id?: number;
+    phone?: string;
+  }) =>
+    request<AuthTokenResponse>('/auth/setup-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string; remember_me?: boolean }) =>
+    request<AuthTokenResponse>('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    request<{ success: boolean; message: string }>('/auth/logout', { method: 'POST' }),
+
+  getMe: () =>
+    request<AppUser>('/auth/me'),
+
+  updateProfile: (payload: { name: string; phone?: string }) =>
+    request<AppUser>('/auth/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<{ success: boolean; message: string }>('/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   getSuppliers: (businessId?: number) =>
     request<Supplier[]>(`/suppliers${queryString({ business_id: businessId })}`),

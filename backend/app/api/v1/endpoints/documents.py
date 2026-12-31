@@ -1,5 +1,7 @@
-from fastapi import APIRouter, UploadFile, File, Form, Query, status
+from typing import Any
+from fastapi import APIRouter, Depends, UploadFile, File, Form, Query, status
 from fastapi.concurrency import run_in_threadpool
+from app.api.deps import get_current_user, require_roles
 from app.services.document_service import DocumentService
 from app.schemas.document import (
     DocumentProcessingStatusResponse,
@@ -27,7 +29,8 @@ def list_documents(
     sort_by: str = Query("date", pattern="^(id|date|confidence|name)$"),
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0)
+    offset: int = Query(0, ge=0),
+    _user: dict[str, Any] = Depends(get_current_user),
 ):
     """List documents with optional filtering and pagination."""
     return DocumentService.list_documents(
@@ -52,6 +55,7 @@ def count_documents(
     business_id: int | None = Query(None, ge=1),
     search: str | None = Query(None, min_length=1, max_length=120),
     archived: bool = Query(False),
+    _user: dict[str, Any] = Depends(get_current_user),
 ):
     return {
         "total": DocumentService.count_documents(
@@ -66,7 +70,10 @@ def count_documents(
 
 
 @router.get("/{document_id}", response_model=DocumentRead, summary="Get document by ID")
-def get_document(document_id: int):
+def get_document(
+    document_id: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     """Get metadata for a specific uploaded document."""
     return DocumentService.get_document(document_id)
 
@@ -86,6 +93,7 @@ async def upload_document(
         False,
         description="When true, stores file and queues OCR/extraction in background, returning immediately",
     ),
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "staff")),
 ):
     """
     Upload a business document for OCR processing and intelligence extraction.
@@ -106,7 +114,10 @@ async def upload_document(
     response_model=DocumentProcessingStatusResponse,
     summary="Get real-time document processing stage and progress",
 )
-async def get_document_processing_status(document_id: int):
+async def get_document_processing_status(
+    document_id: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     """Poll current OCR/extraction pipeline stage, progress percentage, timings, and final result."""
     tracked = progress_store.get(document_id)
     if tracked is not None:
@@ -125,6 +136,7 @@ def process_existing_document(
         False,
         description="When true, queues reprocessing in background and returns immediately",
     ),
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "reviewer")),
 ):
     """Execute or re-run the PaddleOCR + classification + extraction + validation pipeline."""
     return DocumentService.reprocess_document(document_id, async_processing=async_processing)
@@ -135,7 +147,10 @@ def process_existing_document(
     response_model=DocumentRead,
     summary="Archive a document without breaking confirmed business links",
 )
-def archive_document(document_id: int):
+def archive_document(
+    document_id: int,
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager")),
+):
     """Soft-archive a document so it is hidden from the default listing while preserving relational integrity."""
     return DocumentService.archive_document(document_id)
 
@@ -145,13 +160,20 @@ def archive_document(document_id: int):
     response_model=DocumentRead,
     summary="Restore an archived document",
 )
-def restore_document(document_id: int):
+def restore_document(
+    document_id: int,
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager")),
+):
     """Restore a previously archived document back to the active listing."""
     return DocumentService.restore_document(document_id)
 
 
 @router.put("/{document_id}", response_model=DocumentRead, summary="Update document metadata")
-def update_document(document_id: int, payload: DocumentUpdate):
+def update_document(
+    document_id: int,
+    payload: DocumentUpdate,
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager", "reviewer")),
+):
     """Update document status, classification type, or confidence score."""
     return DocumentService.update_document(
         document_id=document_id,
@@ -160,7 +182,10 @@ def update_document(document_id: int, payload: DocumentUpdate):
 
 
 @router.delete("/{document_id}", summary="Delete a document")
-def delete_document(document_id: int):
+def delete_document(
+    document_id: int,
+    _user: dict[str, Any] = Depends(require_roles("admin", "manager")),
+):
     """Delete a document record from PostgreSQL."""
     return DocumentService.delete_document(document_id)
 
@@ -170,7 +195,10 @@ def delete_document(document_id: int):
     response_model=list[DocumentVersionRead],
     summary="Get document versions (MongoDB)"
 )
-def get_document_versions(document_id: int):
+def get_document_versions(
+    document_id: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     """Retrieve version history snapshots stored in MongoDB for this document."""
     # Verify document exists in PostgreSQL first
     DocumentService.get_document(document_id)
@@ -183,7 +211,10 @@ def get_document_versions(document_id: int):
     response_model=list[ProcessingLogRead],
     summary="Get processing logs (MongoDB)"
 )
-def get_document_processing_logs(document_id: int):
+def get_document_processing_logs(
+    document_id: int,
+    _user: dict[str, Any] = Depends(get_current_user),
+):
     """Retrieve processing log history stored in MongoDB for this document."""
     # Verify document exists in PostgreSQL first
     DocumentService.get_document(document_id)

@@ -126,15 +126,50 @@ export interface BusinessCreatePayload {
   email?: string;
 }
 
+export type UserRole = 'admin' | 'manager' | 'reviewer' | 'staff';
+
 export interface AppUser {
   user_id: number;
   business_id: number;
   name: string;
   email: string;
-  role: 'admin' | 'staff';
+  role: UserRole;
   business_name?: string;
   phone?: string | null;
+  is_active?: boolean;
+  last_login_at?: string | null;
   created_at?: string | null;
+  permissions?: string[];
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_at: string;
+  user: AppUser;
+}
+
+export interface SetupStatusResponse {
+  needs_setup: boolean;
+  message: string;
+}
+
+export interface UserCreatePayload {
+  business_id: number;
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  phone?: string;
+}
+
+export interface UserUpdatePayload {
+  business_id?: number;
+  name?: string;
+  email?: string;
+  role?: UserRole;
+  phone?: string;
+  is_active?: boolean;
 }
 
 export interface Supplier {

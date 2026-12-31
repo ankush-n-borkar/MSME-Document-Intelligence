@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel, Field
@@ -60,6 +61,13 @@ class Settings(BaseModel):
     # MongoDB
     MONGO_URI: str = Field(default_factory=lambda: os.getenv("MONGO_URI", "mongodb://localhost:27017"))
     MONGO_DB: str = Field(default_factory=lambda: os.getenv("MONGO_DB", "msme_document_intelligence_nosql"))
+
+    # Authentication / JWT
+    JWT_SECRET_KEY: str = Field(
+        default_factory=lambda: os.getenv("JWT_SECRET_KEY") or secrets.token_urlsafe(48)
+    )
+    JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "480"))
+    JWT_REMEMBER_EXPIRE_MINUTES: int = int(os.getenv("JWT_REMEMBER_EXPIRE_MINUTES", "10080"))
 
     @property
     def postgres_conn_str(self) -> str:
