@@ -1,0 +1,18 @@
+from fastapi import APIRouter
+from app.api.v1.endpoints.business import router as business_router
+from app.api.v1.endpoints.suppliers import router as suppliers_router
+from app.api.v1.endpoints.products import router as products_router
+from app.api.v1.endpoints.documents import router as documents_router
+from app.api.v1.endpoints.extractions import router as extractions_router
+from app.api.v1.endpoints.dashboard import router as dashboard_router
+from app.api.v1.endpoints.users import router as users_router
+
+api_router = APIRouter()
+
+api_router.include_router(business_router)
+api_router.include_router(users_router)
+api_router.include_router(suppliers_router)
+api_router.include_router(products_router)
+api_router.include_router(documents_router)
+api_router.include_router(extractions_router)
+api_router.include_router(dashboard_router)
